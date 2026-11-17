@@ -1,7 +1,7 @@
 // 미팅 서비스 API — FRONTEND_00(⓪)~④ 명세 기준.
 // 실시간 채팅은 fetch 기반 SSE(GET /chat/stream)로 받는다(src/meetings/chatStream.ts). EventSource는 Authorization 헤더를 못 붙인다.
 // LiveKit 접속 토큰은 issueLiveKitToken()으로 받고, 실제 음성 연결은 브라우저가 LiveKit에 직접 한다(MeetingDetailScreen의 VideoRoomShell).
-import { downloadFile, request } from "./http";
+import { downloadFile, openDownload, parseFilename, request } from "./http";
 import { ApiError } from "./errors";
 import type { OffsetPage, Rfc3339, Uuid } from "./types";
 
@@ -250,14 +250,41 @@ export const getRecordingAvailability = (meetingId: Uuid) =>
   request<RecordingAvailabilityResponse>({ method: "GET", path: `/api/meetings/${meetingId}/recording-download/availability`, ...auth });
 
 /** 합본을 받는다. 사용자가 버튼을 눌렀을 때만 부른다(자동 호출 금지). 성공은 audio/* + 받은 바이트 수가 Content-Length와 같을 때만. */
-export async function downloadRecording(meetingId: Uuid, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-  const r = await downloadFile(`/api/meetings/${meetingId}/recording/download`, false, signal);
+// onProgress: 조각을 받을 때마다 지금까지 받은 바이트 수를 알린다(첫 호출 = 첫 데이터 도착). 취소(signal)되면 AbortError를 그대로 던진다.
+export async function downloadRecording(meetingId: Uuid, signal?: AbortSignal, onProgress?: (receivedBytes: number) => void): Promise<{ blob: Blob; filename: string }> {
+  const res = await openDownload(`/api/meetings/${meetingId}/recording/download`, signal);
   // 200인데 오디오가 아니면(JSON 오류 본문 등) 파일로 저장하지 않는다.
-  if (!(r.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) throw new ApiError(500, "RECORDING_DOWNLOAD_FAILED", "오디오 파일이 아닙니다.");
-  // 전송 도중 삭제가 시작되면 연결이 중간에 끊긴다 — 받은 바이트 수가 Content-Length보다 작으면 실패다.
-  const len = Number(r.headers.get("content-length"));
-  if (Number.isFinite(len) && len > 0 && r.blob.size !== len) throw new ApiError(0, "RECORDING_DOWNLOAD_INCOMPLETE", "받은 파일이 끝까지 오지 않았습니다.");
-  return { blob: r.blob, filename: r.filename.replace(/^download$/, "meeting-recording.mp3") };
+  if (!(res.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) {
+    void res.body?.cancel().catch(() => { /* noop */ });
+    throw new ApiError(500, "RECORDING_DOWNLOAD_FAILED", "오디오 파일이 아닙니다.");
+  }
+  const chunks: BlobPart[] = [];
+  let received = 0;
+  try {
+    if (res.body) {
+      const reader = res.body.getReader();
+      for (;;) {
+        // mock 응답처럼 fetch에 signal이 걸리지 않은 본문도 취소되게 직접 확인한다.
+        if (signal?.aborted) { void reader.cancel().catch(() => { /* noop */ }); throw new DOMException("취소되었습니다.", "AbortError"); }
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value as BlobPart); received += value.byteLength;
+        onProgress?.(received);
+      }
+    } else {
+      const b = await res.blob();
+      chunks.push(b); received = b.size;
+      onProgress?.(received);
+    }
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    // 받는 도중 연결이 끊겼다(네트워크, 서버가 전송 중 삭제를 시작한 경우 등).
+    throw new ApiError(0, "RECORDING_DOWNLOAD_INCOMPLETE", "받은 파일이 끝까지 오지 않았습니다.");
+  }
+  // 받은 바이트 수가 Content-Length보다 작으면 실패다.
+  const len = Number(res.headers.get("content-length"));
+  if (Number.isFinite(len) && len > 0 && received !== len) throw new ApiError(0, "RECORDING_DOWNLOAD_INCOMPLETE", "받은 파일이 끝까지 오지 않았습니다.");
+  return { blob: new Blob(chunks, { type: "audio/mpeg" }), filename: parseFilename(res.headers.get("Content-Disposition")).replace(/^download$/, "meeting-recording.mp3") };
 }
 
 // ── Postprocess ──────────────────────────────────────────────────

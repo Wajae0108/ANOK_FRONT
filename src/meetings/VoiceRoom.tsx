@@ -1,13 +1,17 @@
 // 음성 회의방 — 접속 토큰(POST /livekit-token)으로 브라우저가 LiveKit에 직접 접속한다(VITE_LIVEKIT_URL).
 // 서버가 발급하는 토큰은 오디오 발행·구독만 허용하므로 카메라·화면 공유는 제공하지 않는다. 토큰 수명은 5분이라 방에 들어가는 순간에만 쓰고,
 // 끊겼다 다시 접속할 때는 새 토큰을 받는다(onRejoin). mock 모드(VITE_API_BASE_URL 없음)는 토큰이 가짜라 LiveKit에 접속하지 않고 로컬 음량 감지만 한다.
+// 마이크 입력 감도(micGate): 마이크 트랙에 처리기를 붙여 문턱보다 작은 소리는 무음으로 보낸다. 내 타일의 "말하는 중" 표시는 문턱을 넘어 실제로 보낼 때만 켜진다.
 import { useEffect, useRef, useState } from "react";
-import { ConnectionState, Room, RoomEvent, Track, type RoomOptions } from "livekit-client";
+import { ConnectionState, Room, RoomEvent, Track, type LocalAudioTrack, type RoomOptions } from "livekit-client";
 import { USE_MOCK } from "../api/config";
 import type { MeetingParticipantResponse, MeetingResponse } from "../api/meeting";
 import { Avatar } from "../ui/kit";
 import ChatView from "./ChatView";
 import type { MeetingChat } from "./useMeetingChat";
+import { createMicGateProcessor, MIC_CAPTURE_CONSTRAINTS, micErrorText, useMicGatePreview } from "./micGate";
+import type { MicGateState } from "./micGateCore";
+import { MicSensitivitySettings } from "./MicSensitivity";
 
 const LIVEKIT_URL = (import.meta.env.VITE_LIVEKIT_URL as string | undefined) ?? "";
 const PARTICIPANT_IDENTITY_PREFIX = "anok-user:"; // meeting-service의 participantIdentity 규칙(`anok-user:<userId>`)
@@ -21,7 +25,8 @@ const PARTICIPANT_IDENTITY_PREFIX = "anok-user:"; // meeting-service의 particip
 export const VOICE_ROOM_OPTIONS: RoomOptions = {
   adaptiveStream: false,
   dynacast: false,
-  audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: false },
+  audioCaptureDefaults: MIC_CAPTURE_CONSTRAINTS, // echoCancellation·noiseSuppression·autoGainControl 켬, voiceIsolation 끔
+  // webAudioMix는 켜지 않는다(다른 사람 소리의 재생 경로가 바뀐다). 입력 감도 처리기에 필요한 AudioContext는 Room이 만들 때 내 마이크 트랙에 넣어 준다.
   publishDefaults: { dtx: false, red: true },
 };
 const userIdOf = (identity: string) => identity.startsWith(PARTICIPANT_IDENTITY_PREFIX) ? identity.slice(PARTICIPANT_IDENTITY_PREFIX.length) : identity;
@@ -42,53 +47,13 @@ function CamIcon() {
   );
 }
 
-function micErrorText(e: unknown) {
-  const name = e instanceof DOMException ? e.name : "";
-  return name === "NotAllowedError" ? "마이크 권한이 거부되었습니다." : name === "NotFoundError" ? "사용 가능한 마이크 장치가 없습니다." : "마이크에 연결할 수 없습니다.";
-}
-
-// mock 모드: 마이크가 켜져 있는 동안 실제 오디오 트랙을 붙잡아 볼륨(RMS)으로 발화 여부만 로컬 판정한다. 전송·녹음은 하지 않는다.
-function useMicLevel(active: boolean, onError: (msg: string) => void) {
-  const [speaking, setSpeaking] = useState(false);
-  useEffect(() => {
-    if (!active) { setSpeaking(false); return; }
-    let alive = true;
-    let stream: MediaStream | null = null;
-    let ctx: AudioContext | null = null;
-    let raf = 0;
-    (async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (!alive) { stream.getTracks().forEach(t => t.stop()); return; }
-        ctx = new AudioContext();
-        if (ctx.state === "suspended") await ctx.resume();
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser); // destination엔 연결하지 않음 — 스피커로 되먹임되지 않게
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          if (!alive) return;
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
-          setSpeaking(Math.sqrt(sum / data.length) > 0.05);
-          raf = requestAnimationFrame(tick);
-        };
-        tick();
-      } catch (e) {
-        if (alive) onError(micErrorText(e));
-      }
-    })();
-    return () => {
-      alive = false;
-      cancelAnimationFrame(raf);
-      stream?.getTracks().forEach(t => t.stop());
-      if (ctx && ctx.state !== "closed") ctx.close();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
-  return speaking;
+function SettingsIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="4" y1="6" x2="20" y2="6" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="20" y2="18" />
+      <circle cx="9" cy="6" r="2" fill="currentColor" /><circle cx="15" cy="12" r="2" fill="currentColor" /><circle cx="7" cy="18" r="2" fill="currentColor" />
+    </svg>
+  );
 }
 
 export default function VoiceRoom({ m, token, myUserId, participants, nameOf, chat, onLeave, onRejoin, onOpenDoc, onUploadDoc }: {
@@ -110,7 +75,12 @@ export default function VoiceRoom({ m, token, myUserId, participants, nameOf, ch
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
   const roomRef = useRef<Room | null>(null);
   const audioHost = useRef<HTMLDivElement>(null);
-  const localSpeaking = useMicLevel(USE_MOCK && micOn, msgText => { setMicError(msgText); setMicOn(false); });
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  // 입력 감도 게이트 상태(소리 크기·보내는 중 여부). mock 모드는 마이크를 직접 열어 같은 게이트를 돌리고, 실제 회의는 LiveKit 마이크 트랙의 처리기가 알려 준다.
+  const previewGate = useMicGatePreview(USE_MOCK && micOn, msgText => { setMicError(msgText); setMicOn(false); });
+  const [liveGate, setLiveGate] = useState<MicGateState | null>(null);
+  const [gateFailed, setGateFailed] = useState(false);
+  const gate = micOn ? (USE_MOCK ? previewGate : liveGate) : null;
   const tiles = participants.filter(p => p.participationStatus === "ACTIVE");
 
   useEffect(() => {
@@ -148,7 +118,7 @@ export default function VoiceRoom({ m, token, myUserId, participants, nameOf, ch
         setConn("failed"); setConnError("회의 서버에 연결할 수 없습니다. 다시 연결해 보세요.");
       }
     })();
-    return () => { alive = false; room.removeAllListeners(); room.disconnect(); roomRef.current = null; };
+    return () => { alive = false; room.removeAllListeners(); room.disconnect(); roomRef.current = null; setLiveGate(null); };
   }, [token]);
 
   async function toggleMic() {
@@ -158,7 +128,18 @@ export default function VoiceRoom({ m, token, myUserId, participants, nameOf, ch
     const room = roomRef.current;
     if (!room || room.state !== ConnectionState.Connected) return;
     try { await room.localParticipant.setMicrophoneEnabled(next); setMicOn(next); }
-    catch (e) { setMicError(micErrorText(e)); setMicOn(false); }
+    catch (e) { setMicError(micErrorText(e)); setMicOn(false); return; }
+    if (next) await attachMicGate(room);
+  }
+
+  // 마이크 트랙에 입력 감도 처리기를 붙인다(트랙당 한 번). 마이크를 껐다 켜도 같은 트랙이라 처리기는 남아 있고,
+  // 장치가 바뀌어 트랙이 다시 만들어지면 LiveKit이 처리기의 restart()를 불러 새 장치에 다시 붙는다.
+  // 붙이지 못해도(AudioWorklet 미지원 등) 회의는 계속한다 — 그때는 감도 조절 없이 마이크 소리가 그대로 간다.
+  async function attachMicGate(room: Room) {
+    const track = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack as LocalAudioTrack | undefined;
+    if (!track || track.getProcessor()) return;
+    try { await track.setProcessor(createMicGateProcessor(setLiveGate)); setGateFailed(false); }
+    catch (e) { console.warn("마이크 입력 감도 처리기를 붙이지 못했습니다.", e); setGateFailed(true); }
   }
 
   async function rejoin() {
@@ -190,7 +171,8 @@ export default function VoiceRoom({ m, token, myUserId, participants, nameOf, ch
           <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" }}>
             {tiles.map(p => {
               const isMe = p.userId === myUserId;
-              const isSpeaking = USE_MOCK ? isMe && micOn && localSpeaking : speakingIds.has(p.userId);
+              // 내 타일은 문턱을 넘어 실제로 보내는 동안만 "말하는 중"이다. 감도 처리기가 없으면(붙이지 못함) 서버가 알려 주는 값을 쓴다.
+              const isSpeaking = isMe && (USE_MOCK || gate) ? !!gate?.open : speakingIds.has(p.userId);
               const online = USE_MOCK ? isMe : onlineIds.has(p.userId);
               return (
                 <div key={p.participantId} className={`aspect-video bg-slate-800 rounded-2xl flex flex-col items-center justify-center gap-2 relative transition-all ${isSpeaking ? "ring-4 ring-emerald-400" : ""} ${online ? "" : "opacity-50"}`}>
@@ -213,10 +195,21 @@ export default function VoiceRoom({ m, token, myUserId, participants, nameOf, ch
             </div>
           } />
       </div>
-      <div className="shrink-0 flex flex-col items-center gap-1.5 py-4">
+      <div className="shrink-0 flex flex-col items-center gap-1.5 py-4 relative">
+        {audioSettingsOpen && (
+          <div role="dialog" aria-label="오디오 설정" className="absolute bottom-full mb-1 w-[340px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl p-4 z-10">
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-[13px] font-bold text-slate-800">오디오 설정</p>
+              <button onClick={() => setAudioSettingsOpen(false)} aria-label="닫기" className="text-slate-300 hover:text-slate-500 text-lg leading-none">×</button>
+            </div>
+            <MicSensitivitySettings state={gate} />
+            {gateFailed && <p className="mt-2 text-[11px] text-amber-600">이 브라우저에서는 입력 감도를 적용하지 못했습니다. 마이크 소리가 그대로 전송됩니다.</p>}
+          </div>
+        )}
         <div className="flex items-center justify-center gap-3">
           <button disabled={conn !== "connected"} onClick={toggleMic} aria-label={micOn ? "마이크 끄기" : "마이크 켜기"} className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${micOn ? "bg-slate-700 text-white hover:bg-slate-600" : "bg-rose-500 text-white hover:bg-rose-600"}`}><MicIcon on={micOn} /></button>
           <button disabled title="음성 전용 회의입니다" className="w-11 h-11 rounded-full flex items-center justify-center bg-slate-700 text-slate-400 opacity-40 cursor-not-allowed"><CamIcon /></button>
+          <button onClick={() => setAudioSettingsOpen(o => !o)} aria-label="오디오 설정" aria-expanded={audioSettingsOpen} title="오디오 설정" className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${audioSettingsOpen ? "bg-indigo-500 text-white" : "bg-slate-700 text-white hover:bg-slate-600"}`}><SettingsIcon /></button>
           <button onClick={onLeave} className="px-5 h-11 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-bold">나가기</button>
         </div>
         {micError && <p className="text-[11px] text-rose-400 font-medium">{micError}</p>}
