@@ -90,7 +90,8 @@ export default function PostprocessPopup({ navigate }: { navigate: Navigate }) {
 
   if (items.length === 0) return null;
   return (
-    <div className="fixed right-5 bottom-5 z-[60] flex flex-col gap-3 w-[340px] max-w-[calc(100vw-2.5rem)]" role="status" aria-live="polite">
+    // 위치(오른쪽 아래 고정)는 App의 전역 토스트 자리가 잡는다 — 녹음 다운로드 진행 표시와 겹치지 않고 함께 쌓인다.
+    <div className="flex flex-col gap-3" role="status" aria-live="polite">
       {items.map(i => <Card key={`${i.meetingId}:${i.phase}`} item={i} onClose={() => close(i)} onOpen={() => open(i)} />)}
     </div>
   );

@@ -8,7 +8,9 @@ import { Card, Field, ghostBtn, inputCls, primaryBtn, Section } from "../ui/kit"
 import SchedulePicker from "../ui/SchedulePicker";
 import { TemplateUploader } from "./ReportPanel";
 import RecordingDownload from "./RecordingDownload";
+import { meetingDurationSec } from "./recordingDownloads";
 import { ReasonModal } from "./dialogs";
+import { MicCheckModal } from "./MicSensitivity";
 import {
   AI_BLOCKED_TEXT, AI_POLICY_LABEL, fmtDateTime, isAiBlocked, isoToLocalInput, localInputToIso, POSTPROCESS_FAILURE_TEXT,
   SENSITIVITY_LEVELS, SENS_LABEL, SENS_RANK, SensitivityBadge,
@@ -31,6 +33,7 @@ export default function OverviewTab({ ctx, joinRoom, joining, joinError, roomOpe
 }) {
   const { m, isOrganizer, isReviewOwner, hasAccess, projectRole, isViewer, isOutsideViewer, nameOf, setMeeting, refreshMeeting } = ctx;
   const [editing, setEditing] = useState(false);
+  const [micCheckOpen, setMicCheckOpen] = useState(false);
   const [title, setTitle] = useState(m.title);
   const [description, setDescription] = useState(m.description ?? "");
   const [startLocal, setStartLocal] = useState(isoToLocalInput(m.scheduledStartAt));
@@ -200,7 +203,12 @@ export default function OverviewTab({ ctx, joinRoom, joining, joinError, roomOpe
           <Section>회의 참가</Section>
           <p className="text-[12px] text-slate-400">음성 회의에 참가합니다. 마이크 권한이 필요하며 카메라는 지원하지 않습니다. 녹음이 하나도 없으면 회의록이 만들어지지 않으니 발언할 때 마이크를 켜 주세요.</p>
           {needsPassword && <input value={joinPassword} onChange={e => setJoinPassword(e.target.value)} type="password" autoComplete="off" placeholder="회의 비밀번호" aria-label="회의 비밀번호" className={inputCls} />}
-          <button disabled={joining || roomOpen || (needsPassword && !joinPassword)} onClick={() => joinRoom(needsPassword ? joinPassword : undefined)} className={primaryBtn}>{joining ? "확인 중..." : roomOpen ? "참가 중" : "회의 참가"}</button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button disabled={joining || roomOpen || (needsPassword && !joinPassword)} onClick={() => joinRoom(needsPassword ? joinPassword : undefined)} className={primaryBtn}>{joining ? "확인 중..." : roomOpen ? "참가 중" : "회의 참가"}</button>
+            {/* 들어가기 전 마이크 확인: 입력 감도(작은 소리는 보내지 않기)를 미리 맞춘다. 회의 중 "오디오 설정"과 같은 설정이다. */}
+            <button disabled={roomOpen} onClick={() => setMicCheckOpen(true)} className={ghostBtn}>마이크 확인</button>
+          </div>
+          {micCheckOpen && !roomOpen && <MicCheckModal onClose={() => setMicCheckOpen(false)} />}
           {joinError && <p className="text-[12px] text-rose-500 font-medium">{joinError}</p>}
         </Card>
       )}
@@ -246,7 +254,7 @@ export default function OverviewTab({ ctx, joinRoom, joining, joinError, roomOpe
       )}
 
       {/* 원본 녹음 합본(③): 종료된 회의에서 받을 수 있는 사람(참여자·프로젝트 담당자)에게만. 서버에서 꺼져 있거나 권한이 없으면 카드가 스스로 숨는다. */}
-      {m.status === "ENDED" && !isOutsideViewer && <RecordingDownload meetingId={m.meetingId} />}
+      {m.status === "ENDED" && !isOutsideViewer && <RecordingDownload meetingId={m.meetingId} title={m.title} durationSec={meetingDurationSec(m.startedAt, m.endedAt)} />}
 
       <Msg msg={msg} />
       {isReviewOwner && !isOrganizer && <p className="text-[11px] text-slate-400">회의록 검토자로 지정되어 있어 회의록·후보 탭에서 승인/확정 권한이 있습니다.</p>}
