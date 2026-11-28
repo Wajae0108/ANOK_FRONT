@@ -1,233 +1,114 @@
-// Ask ANOK — 업무지능 서비스(1→10계층) 채팅. 프로젝트 하나에 채팅방이 여럿이고, 채팅방마다 대화 기억이 따로 쌓인다.
-// 흐름: 프로젝트 선택 → 채팅방 선택/새로 만들기 → 질문 보내기(작업 생성) → 진행 상황(SSE) → 결과(문서 · 보강 질문 카드 · 선택 질문 · 진행하지 않음).
-// 직접 압축·프로젝트 끝내기(purge)는 이 화면에 없다. mock 모드에는 이 서비스가 없어 안내만 보여 준다.
-// (프론트_연결_업무지능서비스_API_2026-11-27.md)
+// Anok_06 — AI 질문(Interactive RAG). MVP는 PROJECT 스코프만 지원한다(§5 AI-API-02, COMPANY_WIDE 없음).
+// 문서/회의 상세 화면에서의 스코프 대화는 추후 각 화면에 진입점을 추가할 수 있으나, 이 화면은 전역 진입점이므로
+// 프로젝트 스코프만 제공한다.
 import { useEffect, useRef, useState } from "react";
-import * as asst from "../api/assistant";
-import type { AnswerRequest, JobEnd, JobResult, JobState, RoomMessage, RoomSummary } from "../api/assistant";
-import { USE_MOCK } from "../api/config";
-import { errorText } from "../api/errors";
+import * as ai from "../api/ai";
+import type { ConversationSummaryResponse, SourceRef } from "../api/ai";
 import * as prj from "../api/project";
-import Markdown from "../ui/Markdown";
+import { errorText } from "../api/errors";
 import { Spinner, useLoad } from "../ui/kit";
-import { AnswerCard, ElicitCardView, JobProgress, QuestionView, StoppedNotice, appendLog } from "./ResultCards";
-import type { LiveProgress } from "./ResultCards";
+import { createAiStreamController } from "./streamController";
 
-interface Turn {
-  key: string; jobId: string;
-  /** 이 요청에 보낸 글(보강 질문에 답한 경우는 고른 답). 다시 열린 채팅방에서 이어 받은 작업은 비어 있다. */
-  question: string;
-  state: JobState; error?: string | null;
-  result?: JobResult; resultError?: string;
-  /** 보강·선택 질문에 이미 답해 새 작업이 시작됐다. */
-  answered?: boolean;
-}
-interface ContinueFrom { jobId: string; index: number; name: string }
+const ERROR_TEXT: Record<string, string> = {
+  AI_DISABLED: "회사 관리자가 AI 기능을 비활성화했습니다.",
+  AI_SCOPE_ACCESS_DENIED: "이 프로젝트에 대한 접근 권한이 없어 AI에게 물어볼 수 없습니다.",
+  AI_PROCESSING_BLOCKED_BY_POLICY: "민감한 정보(API 키, 개인정보 등)가 감지되어 요청이 차단되었습니다.",
+  AI_GENERATION_ALREADY_IN_PROGRESS: "이미 답변을 생성하는 중입니다. 완료 후 다시 시도해 주세요.",
+  AI_QUOTA_EXCEEDED: "AI 사용량 한도를 초과했습니다.",
+  AI_CONCURRENCY_LIMIT: "동시 요청이 많아 잠시 후 다시 시도해 주세요.",
+  AI_PROVIDER_UNAVAILABLE: "AI 응답 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.",
+  AI_CONVERSATION_CLOSED: "종료된 대화입니다. 새 대화를 시작해 주세요.",
+};
+function friendly(code: string) { return ERROR_TEXT[code] ?? "요청을 처리할 수 없습니다."; }
 
-const EXAMPLE_QUESTIONS = ["이 프로젝트 진행 상황을 요약해줘", "최근 결정된 내용이 뭐야?", "업무 현황을 정리한 보고서를 만들어줘"];
+type ChatMsg = { id: string; role: "USER" | "ASSISTANT"; text: string; sources: SourceRef[]; pending?: boolean; error?: string; placeholder?: string };
 
 const AiIcon = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>;
+const SourceIcon = () => <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>;
 const SendIcon = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>;
 
-const roomTitleFrom = (text: string) => (text.split("\n").find(l => l.trim())?.trim() ?? "새 채팅방").slice(0, 80);
-const fmtDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}.${d.getDate()}`; };
-
-function MockNotice() {
-  return (
-    <div className="h-full flex items-center justify-center text-center px-6">
-      <div className="max-w-sm">
-        <div className="w-14 h-14 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-4 text-slate-400"><AiIcon /></div>
-        <p className="text-[14px] font-bold text-slate-700">mock 모드에서는 Ask ANOK을 쓸 수 없습니다</p>
-        <p className="text-[12px] text-slate-400 mt-1.5 leading-relaxed">업무지능 서비스는 서버에 연결해야 동작합니다. <span className="font-mono">VITE_API_BASE_URL</span>을 설정해 게이트웨이에 연결한 뒤 이용해 주세요.</p>
-      </div>
-    </div>
-  );
-}
-
 export default function AIScreen({ initialQuestion }: { initialQuestion?: string }) {
-  return USE_MOCK ? <MockNotice /> : <AssistantScreen initialQuestion={initialQuestion} />;
-}
-
-function AssistantScreen({ initialQuestion }: { initialQuestion?: string }) {
   const { data: projectPage, loading: loadingProjects } = useLoad(() => prj.listProjects({ status: "ACTIVE", limit: 100 }), []);
   const [projectId, setProjectId] = useState("");
-  const [rooms, setRooms] = useState<RoomSummary[]>([]);
-  const [roomId, setRoomId] = useState("");              // "" = 아직 만들지 않은 새 채팅방(첫 질문을 보낼 때 만든다)
-  const [history, setHistory] = useState<RoomMessage[]>([]);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [live, setLive] = useState<LiveProgress | null>(null);
+  const [conv, setConv] = useState<ConversationSummaryResponse | null>(null);
+  const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState(initialQuestion ?? "");
-  const [continueFrom, setContinueFrom] = useState<ContinueFrom | null>(null);
   const [busy, setBusy] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loadingConv, setLoadingConv] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
-  const [sendError, setSendError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const watcherRef = useRef<{ stop: () => void } | null>(null);
-  // 프로젝트·채팅방을 바꾸면 올려 둔다. 이전 선택에서 시작한 비동기 콜백이 지금 화면을 건드리지 못하게 한다.
-  const genRef = useRef(0);
+  // 대화/스코프가 바뀔 때마다 이전 스트림을 취소하고, 취소 이후 도착하는 콜백은 컨트롤러가 세대 비교로 무시한다.
+  const [stream] = useState(() => createAiStreamController());
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [history, turns, live]);
-  useEffect(() => () => { genRef.current++; watcherRef.current?.stop(); }, []); // 언마운트 — 작업은 서버에서 계속 돌고, 채팅방을 다시 열면 이어서 본다
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+  useEffect(() => () => stream.cancel(), [stream]); // 언마운트 시 진행 중이던 스트림 정리
 
-  function stopWatching() { watcherRef.current?.stop(); watcherRef.current = null; }
-
-  function resetConversation() {
-    genRef.current++;
-    stopWatching();
-    setRoomId(""); setHistory([]); setTurns([]); setLive(null); setContinueFrom(null);
-    setBusy(false); setCancelling(false); setScopeError(null); setSendError(null);
+  // 프로젝트 전환/새 대화 시작처럼 지금 보이는 대화를 통째로 바꾸는 지점에서 호출한다.
+  // 진행 중이던 스트림을 취소하고, 그 스트림이 다시 꺼주지 못하게 된 busy 상태를 직접 되돌린다.
+  function abandonActiveStream() {
+    stream.cancel();
+    setBusy(false);
   }
 
-  async function selectProject(pid: string) {
-    resetConversation();
-    setProjectId(pid); setRooms([]);
+  async function openScope(pid: string) {
+    abandonActiveStream();
+    setProjectId(pid); setConv(null); setMsgs([]); setScopeError(null);
     if (!pid) return;
-    const gen = genRef.current;
-    setLoading(true);
+    setLoadingConv(true);
     try {
-      const list = await asst.listRooms({ projectId: pid });
-      if (gen !== genRef.current) return;
-      setRooms(list);
-      if (list.length > 0) await openRoom(list[0].roomId, true); // 가장 최근 채팅방을 이어서 연다
-    } catch (e) { if (gen === genRef.current) setScopeError(errorText(e)); }
-    finally { if (gen === genRef.current) setLoading(false); }
-  }
-
-  async function openRoom(id: string, alreadyLoading = false) {
-    if (!alreadyLoading) resetConversation();
-    if (!id) return;
-    const gen = genRef.current;
-    if (!alreadyLoading) setLoading(true);
-    try {
-      const detail = await asst.getRoom(id);
-      if (gen !== genRef.current) return;
-      setRoomId(id); setHistory(detail.messages);
-      if (detail.runningJob?.jobId) {
-        setBusy(true);
-        attach(detail.runningJob.jobId, "", gen); // 이 방에서 아직 도는 작업 — 이벤트에 다시 붙는다
+      const existing = await ai.listConversations({ scopeType: "PROJECT", status: "ACTIVE", limit: 20 });
+      const found = existing.items.find(c => c.scopeResourceId === pid);
+      if (found) {
+        setConv(found);
+        const detail = await ai.getConversation(found.conversationId);
+        setMsgs(detail.messages.map(m => ({ id: m.messageId, role: m.role, text: m.content ?? "", sources: m.sources, placeholder: m.placeholder })));
       } else {
-        // 마지막 답이 보강·선택 질문이면 아직 답할 수 있으니 카드를 다시 띄운다(만료됐으면 조용히 넘어간다).
-        const last = detail.messages[detail.messages.length - 1];
-        if (last?.role === "ASSISTANT" && last.meta?.kind === "ELICIT" && last.jobId) {
-          try {
-            const r = await asst.getJobResult(last.jobId);
-            if (gen === genRef.current && (r.kind === "ELICIT" || r.kind === "QUESTION")) setTurns([{ key: last.jobId, jobId: last.jobId, question: "", state: "DONE", result: r }]);
-          } catch { /* 결과를 못 불러와도 대화는 그대로 보인다 */ }
-        }
+        setConv(await ai.createConversation({ scopeType: "PROJECT", scopeResourceId: pid }));
       }
-    } catch (e) { if (gen === genRef.current) { setScopeError(errorText(e)); setRoomId(""); } }
-    finally { if (gen === genRef.current && !alreadyLoading) setLoading(false); }
+    } catch (e) { setScopeError(errorText(e)); }
+    finally { setLoadingConv(false); }
   }
 
-  /** 작업의 진행 이벤트에 붙는다. 이벤트를 못 쓰면 주기 조회로 바꾼다. */
-  function attach(jobId: string, question: string, gen: number, initial: Partial<LiveProgress> = {}) {
-    stopWatching();
-    setLive({ jobId, state: "QUEUED", logs: [], question, ...initial });
-    const alive = () => gen === genRef.current;
-    const update = (fn: (p: LiveProgress) => LiveProgress) => { if (alive()) setLive(p => (p && p.jobId === jobId ? fn(p) : p)); };
-    const done = (end: JobEnd) => { if (alive()) void finish(jobId, question, end, gen); };
-    watcherRef.current = asst.watchJob(jobId, {
-      onQueue: e => update(p => ({ ...p, state: e.position > 0 ? "QUEUED" : "RUNNING", queueText: e.position > 0 ? e.text : undefined })),
-      onStage: e => update(p => ({ ...p, state: "RUNNING", queueText: undefined, layer: e.layer, layerState: e.state, check: e.check })),
-      onDocument: e => update(p => ({ ...p, state: "RUNNING", queueText: undefined, doc: e })),
-      onLog: e => update(p => ({ ...p, logs: appendLog(p.logs, e) })),
-      onEnd: done,
-      onFatal: () => {
-        if (!alive()) return;
-        watcherRef.current = asst.pollJob(jobId, {
-          onTick: j => update(p => ({ ...p, state: j.state, layer: j.layer ?? p.layer, doc: j.document ?? p.doc, queueText: j.position ? `내 앞에 ${Math.max(j.position - 1, 0)}건이 기다리고 있습니다` : undefined })),
-          onEnd: j => done({ state: j.state as JobEnd["state"], error: j.error ?? null }),
-          onFatal: e => { if (alive()) { setSendError(errorText(e)); setLive(null); setBusy(false); } },
-        });
-      },
-    });
-  }
-
-  async function finish(jobId: string, question: string, end: JobEnd, gen: number) {
-    let result: JobResult | undefined;
-    let resultError: string | undefined;
-    if (end.state === "DONE") {
-      try { result = await asst.getJobResult(jobId); } catch (e) { resultError = errorText(e); }
-    }
-    if (gen !== genRef.current) return;
-    watcherRef.current = null;
-    setTurns(p => (p.some(t => t.key === jobId) ? p : [...p, { key: jobId, jobId, question, state: end.state, error: end.error, result, resultError }]));
-    setLive(null); setBusy(false); setCancelling(false);
-  }
-
-  /** 새 작업을 만들고(필요하면 채팅방도 먼저 만든다) 진행 이벤트에 붙는다. */
-  async function startJob(create: (roomId: string) => Promise<asst.JobResponse>, question: string, onFail?: () => void) {
-    const gen = genRef.current;
-    setSendError(null); setBusy(true);
-    try {
-      await asst.refreshTokenBeforeJob(); // 작업은 만들 때 보낸 토큰으로 끝까지 돈다 — 만료가 가까우면 먼저 갱신
-      let rid = roomId;
-      if (!rid) {
-        const room = await asst.createRoom({ projectId, title: roomTitleFrom(question) });
-        if (gen !== genRef.current) return;
-        rid = room.roomId; setRoomId(rid); setRooms(p => [room, ...p]);
-      }
-      const job = await create(rid);
-      if (gen !== genRef.current) return;
-      attach(job.jobId, question, gen, { state: job.state, queueText: job.position && job.position > 1 ? `내 앞에 ${job.position - 1}건이 기다리고 있습니다` : undefined });
-    } catch (e) {
-      if (gen !== genRef.current) return;
-      setSendError(errorText(e)); setBusy(false); onFail?.();
-    }
+  async function startNewConversation() {
+    if (!projectId) return;
+    abandonActiveStream();
+    if (conv?.status === "ACTIVE") { try { await ai.closeConversation(conv.conversationId); } catch { /* 이미 종료됐거나 실패해도 새 대화 생성은 계속 진행 */ } }
+    setMsgs([]); setScopeError(null); setLoadingConv(true);
+    try { setConv(await ai.createConversation({ scopeType: "PROJECT", scopeResourceId: projectId })); }
+    catch (e) { setScopeError(errorText(e)); }
+    finally { setLoadingConv(false); }
   }
 
   function send() {
-    const text = input.trim();
-    if (!text || !projectId || busy) return;
-    const from = continueFrom;
-    setInput(""); setContinueFrom(null);
-    const key = crypto.randomUUID(); // 같은 요청을 다시 보내도 작업이 둘 생기지 않게 한다
-    void startJob(
-      rid => asst.createJob({ text, projectId, roomId: rid, ...(from ? { fromJob: from.jobId, fromDoc: from.index } : {}) }, key),
-      text,
-      () => { setInput(text); setContinueFrom(from); }, // 실패하면 쓴 글을 되돌려 준다
-    );
-  }
-
-  function submitAnswer(turn: Turn, body: AnswerRequest, summary: string) {
-    if (busy) return;
-    setTurns(p => p.map(t => (t.key === turn.key ? { ...t, answered: true } : t)));
-    const key = crypto.randomUUID();
-    void startJob(() => asst.answerJob(turn.jobId, body, key), summary, () => setTurns(p => p.map(t => (t.key === turn.key ? { ...t, answered: false } : t))));
-  }
-
-  async function cancel() {
-    if (!live) return;
-    setCancelling(true);
-    try { await asst.cancelJob(live.jobId); } // 끝나면 이벤트로 CANCELED/STOPPED가 온다
-    catch (e) { setSendError(errorText(e)); setCancelling(false); }
+    if (!input.trim() || !conv || busy) return;
+    const question = input.trim();
+    setInput(""); setBusy(true);
+    const userMsgId = crypto.randomUUID();
+    const assistantId = crypto.randomUUID();
+    setMsgs(p => [...p, { id: userMsgId, role: "USER", text: question, sources: [] }, { id: assistantId, role: "ASSISTANT", text: "", sources: [], pending: true }]);
+    stream.start(conv.conversationId, { content: question }, {
+      onDelta: t => setMsgs(p => p.map(m => m.id === assistantId ? { ...m, text: m.text + t } : m)),
+      onSource: s => setMsgs(p => p.map(m => m.id === assistantId ? { ...m, sources: [...m.sources, s] } : m)),
+      onCompleted: () => { setMsgs(p => p.map(m => m.id === assistantId ? { ...m, pending: false } : m)); setBusy(false); },
+      onError: e => { setMsgs(p => p.map(m => m.id === assistantId ? { ...m, pending: false, error: friendly(e.errorCode) } : m)); setBusy(false); },
+    });
   }
 
   const projects = projectPage?.items ?? [];
-  const chatEmpty = history.length === 0 && turns.length === 0 && !live;
+  const EXAMPLE_QUESTIONS = ["이 프로젝트 진행 상황을 요약해줘", "최근 결정된 내용이 뭐야?", "업무 현황이 어떻게 돼?"];
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="shrink-0 px-6 py-3 bg-white border-b border-slate-100 flex items-center gap-3 flex-wrap">
+      <div className="shrink-0 px-6 py-3 bg-white border-b border-slate-100 flex items-center gap-3">
         <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">질문 맥락</span>
         {loadingProjects ? <span className="text-[12px] text-slate-400">프로젝트 불러오는 중...</span> : (
-          <select value={projectId} onChange={e => void selectProject(e.target.value)} aria-label="프로젝트"
+          <select value={projectId} onChange={e => openScope(e.target.value)}
             className="text-[12px] border border-slate-200 rounded-xl px-3 py-1.5 text-slate-600 outline-none focus:border-indigo-300 transition-colors bg-white">
             <option value="">프로젝트를 선택하세요</option>
             {projects.map(p => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
           </select>
         )}
-        {projectId && !scopeError && (
-          <select value={roomId} onChange={e => void openRoom(e.target.value)} aria-label="채팅방"
-            className="text-[12px] border border-slate-200 rounded-xl px-3 py-1.5 text-slate-600 outline-none focus:border-indigo-300 transition-colors bg-white max-w-[260px]">
-            <option value="">새 채팅방</option>
-            {rooms.map(r => <option key={r.roomId} value={r.roomId}>{r.title || "(제목 없음)"} · {fmtDate(r.updatedAt)}{r.busy ? " · 진행 중" : ""}</option>)}
-          </select>
-        )}
-        {projectId && roomId && <button onClick={resetConversation} className="ml-auto text-[11px] text-indigo-500 font-semibold hover:text-indigo-700">새 채팅방 시작</button>}
+        {conv && <button onClick={startNewConversation} className="ml-auto text-[11px] text-indigo-500 font-semibold hover:text-indigo-700">새 대화 시작</button>}
       </div>
 
       {!projectId && (
@@ -235,112 +116,66 @@ function AssistantScreen({ initialQuestion }: { initialQuestion?: string }) {
           <div>
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 flex items-center justify-center mx-auto mb-4 text-indigo-400"><AiIcon /></div>
             <p className="text-[14px] font-bold text-slate-700">질문할 프로젝트를 선택하세요</p>
-            <p className="text-[12px] text-slate-400 mt-1">프로젝트의 채팅방에서 나눈 대화를 기억해, 매번 처음부터 설명하지 않아도 이어서 답합니다.</p>
+            <p className="text-[12px] text-slate-400 mt-1">접근 권한이 있는 프로젝트의 결정·업무 현황을 기반으로 답변합니다.</p>
           </div>
         </div>
       )}
 
-      {projectId && loading && <Spinner text="채팅방을 준비하는 중..." />}
-      {projectId && !loading && scopeError && (
+      {projectId && loadingConv && <Spinner text="대화를 준비하는 중..." />}
+      {projectId && !loadingConv && scopeError && (
         <div className="flex-1 flex items-center justify-center text-center px-6">
           <div>
-            <p className="text-[14px] font-bold text-rose-500">Ask ANOK을 사용할 수 없습니다</p>
+            <p className="text-[14px] font-bold text-rose-500">AI에게 물어볼 수 없습니다</p>
             <p className="text-[12px] text-slate-400 mt-1">{scopeError}</p>
           </div>
         </div>
       )}
 
-      {projectId && !loading && !scopeError && (
+      {projectId && !loadingConv && !scopeError && conv && (
         <>
           <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50/40">
-            {chatEmpty && (
+            {msgs.length === 0 && (
               <div className="flex flex-col gap-2">
                 <p className="text-[11px] text-slate-400 font-semibold uppercase tracking-wide mb-2">예시 질문</p>
                 {EXAMPLE_QUESTIONS.map(q => (
-                  <button key={q} onClick={() => { setInput(q); inputRef.current?.focus(); }} className="text-left text-[13px] text-slate-600 px-4 py-3 bg-white border border-slate-100 rounded-xl hover:border-indigo-200 hover:text-indigo-600 transition-colors">{q}</button>
+                  <button key={q} onClick={() => setInput(q)} className="text-left text-[13px] text-slate-600 px-4 py-3 bg-white border border-slate-100 rounded-xl hover:border-indigo-200 hover:text-indigo-600 transition-all">{q}</button>
                 ))}
               </div>
             )}
-
-            {history.map(m => <HistoryMessage key={m.seq} m={m} />)}
-
-            {turns.map(t => (
-              <div key={t.key} className="space-y-3">
-                {t.question && <UserBubble text={t.question} />}
-                <TurnResult turn={t} busy={busy}
-                  onSubmit={(body, summary) => submitAnswer(t, body, summary)}
-                  onContinue={d => { setContinueFrom({ jobId: t.jobId, index: d.index, name: d.name }); inputRef.current?.focus(); }} />
+            {msgs.map(m => (
+              <div key={m.id} className={`flex gap-3 ${m.role === "USER" ? "flex-row-reverse" : ""}`}>
+                {m.role === "ASSISTANT" && <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0 text-indigo-400 mt-0.5"><AiIcon /></div>}
+                <div className={`max-w-[70%] ${m.role === "USER" ? "items-end" : "items-start"} flex flex-col gap-1`}>
+                  <div className={`px-4 py-3 rounded-2xl text-[13px] leading-relaxed whitespace-pre-wrap ${m.role === "USER" ? "bg-indigo-500 text-white rounded-tr-sm" : m.error ? "bg-rose-50 border border-rose-100 text-rose-700 rounded-tl-sm" : "bg-white border border-slate-100 text-slate-700 rounded-tl-sm"}`}>
+                    {m.error ? m.error
+                      : m.placeholder ? m.placeholder
+                      : m.pending && !m.text ? <span className="flex items-center gap-2 text-slate-400"><span className="w-4 h-4 border-2 border-slate-300 border-t-indigo-400 rounded-full animate-spin" />생각 중...</span>
+                      : m.text}
+                  </div>
+                  {m.sources.length > 0 && (
+                    <div className="flex flex-col gap-1 mt-1">
+                      {m.sources.map(s => (
+                        <div key={s.sourceId} className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded-xl text-[11px] text-slate-500 font-medium"><SourceIcon />{s.label}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
-
-            {live && (
-              <div className="space-y-3">
-                {live.question && <UserBubble text={live.question} />}
-                <JobProgress progress={live} onCancel={() => void cancel()} cancelling={cancelling} />
-              </div>
-            )}
             <div ref={endRef} />
           </div>
 
-          <div className="shrink-0 p-4 bg-white border-t border-slate-100 space-y-2">
-            {sendError && <p className="text-[12px] text-rose-500 font-medium px-1" role="alert">{sendError}</p>}
-            {continueFrom && (
-              <div className="flex items-center gap-2 text-[11px] text-indigo-600 bg-indigo-50 rounded-xl px-3 py-1.5">
-                <span className="flex-1 truncate">‘{continueFrom.name}’ 문서를 자료로 이어서 씁니다</span>
-                <button onClick={() => setContinueFrom(null)} aria-label="이어서 쓰기 취소" className="text-indigo-400 hover:text-indigo-700">✕</button>
-              </div>
-            )}
+          <div className="shrink-0 p-4 bg-white border-t border-slate-100">
             <div className="flex items-end gap-3 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 focus-within:border-indigo-300 transition-colors">
-              <textarea ref={inputRef} value={input} onChange={e => setInput(e.target.value)} placeholder={busy ? "처리 중입니다. 끝난 뒤 이어서 질문할 수 있습니다." : "질문을 입력하세요..."} rows={1} disabled={busy}
-                onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
-                className="flex-1 bg-transparent text-[13px] text-slate-700 placeholder-slate-400 outline-none resize-none disabled:opacity-60" />
-              <button onClick={send} disabled={!input.trim() || busy} aria-label="보내기" className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all shrink-0 ${input.trim() && !busy ? "bg-indigo-500 hover:bg-indigo-600 shadow-sm shadow-indigo-200" : "bg-slate-200"}`}><SendIcon /></button>
+              <textarea value={input} onChange={e => setInput(e.target.value)} placeholder="질문을 입력하세요..." rows={1}
+                onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                className="flex-1 bg-transparent text-[13px] text-slate-700 placeholder-slate-400 outline-none resize-none" />
+              <button onClick={send} disabled={!input.trim() || busy} className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all shrink-0 ${input.trim() && !busy ? "bg-indigo-500 hover:bg-indigo-600" : "bg-slate-200"}`}><SendIcon /></button>
             </div>
-            <p className="text-[10px] text-slate-300 text-center">요청 하나에 보통 1~20분이 걸리며, 접근 권한이 있는 프로젝트 자료만 사용합니다.</p>
+            <p className="text-[10px] text-slate-300 mt-2 text-center">접근 권한이 있는 자료만 인용합니다 · 일반 사용자는 모델을 변경할 수 없습니다</p>
           </div>
         </>
       )}
     </div>
   );
-}
-
-function UserBubble({ text }: { text: string }) {
-  return (
-    <div className="flex flex-row-reverse">
-      <div className="max-w-[70%] px-4 py-3 rounded-2xl rounded-tr-sm bg-indigo-500 text-white text-[13px] leading-relaxed whitespace-pre-wrap break-words">{text}</div>
-    </div>
-  );
-}
-
-function HistoryMessage({ m }: { m: RoomMessage }) {
-  if (m.role === "USER") return <UserBubble text={m.text} />;
-  if (m.role === "NOTICE") return <p className="text-center text-[11px] text-slate-400">{m.text}</p>;
-  return (
-    <div className="flex gap-3">
-      <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0 text-indigo-400 mt-0.5"><AiIcon /></div>
-      <div className="max-w-[85%] px-4 py-3 rounded-2xl rounded-tl-sm bg-white border border-slate-100 text-[13px] text-slate-700 break-words"><Markdown source={m.text} /></div>
-    </div>
-  );
-}
-
-const END_TEXT: Record<string, string> = { FAILED: "요청을 처리하지 못했습니다.", STOPPED: "요청이 중지되었습니다.", CANCELED: "요청을 취소했습니다." };
-
-function TurnResult({ turn, busy, onSubmit, onContinue }: {
-  turn: Turn; busy: boolean;
-  onSubmit: (b: AnswerRequest, summary: string) => void;
-  onContinue: (d: asst.AnswerDocument) => void;
-}) {
-  if (turn.state !== "DONE") return <StoppedNotice tone={turn.state === "FAILED" ? "rose" : "slate"} title={END_TEXT[turn.state] ?? "요청이 끝났습니다."} detail={turn.error} />;
-  if (turn.resultError) return <StoppedNotice tone="rose" title="결과를 불러오지 못했습니다." detail={turn.resultError} />;
-  const r = turn.result;
-  if (!r) return null;
-  const answeredNote = <p className="text-[12px] text-slate-400 px-1">답변을 보냈습니다. 아래에서 이어서 진행됩니다.</p>;
-  if (r.kind === "ANSWER") return <AnswerCard result={r as Extract<JobResult, { kind: "ANSWER" }>} disabled={busy} onContinue={onContinue} />;
-  if (r.kind === "ELICIT") return turn.answered ? answeredNote : <ElicitCardView result={r as Extract<JobResult, { kind: "ELICIT" }>} disabled={busy} onSubmit={onSubmit} />;
-  if (r.kind === "QUESTION") return turn.answered ? answeredNote : <QuestionView result={r as Extract<JobResult, { kind: "QUESTION" }>} disabled={busy} onPick={onSubmit} />;
-  if (r.kind === "HOLD" || r.kind === "STOP") {
-    const x = r as { reason?: string; stoppedAt?: string };
-    return <StoppedNotice title="요청을 더 진행하지 않았습니다." detail={[x.reason, x.stoppedAt && `멈춘 곳: ${x.stoppedAt}`].filter(Boolean).join(" · ") || undefined} />;
-  }
-  return <StoppedNotice title="알 수 없는 형식의 결과입니다." detail={`kind: ${String(r.kind)}`} />;
 }

@@ -41,7 +41,7 @@ const DEFAULT_CODES: Record<number, string> = {
 // 401이 전부 "세션 만료"는 아니다. 회의 비밀번호 오류(MEETING_PASSWORD_INVALID), 로그인·단계 인증의 자격 증명 오류도 401이다.
 // 토큰 문제로 확인되는 코드(또는 코드가 없는 게이트웨이 401)만 refresh 후 재시도한다. 그러지 않으면 비밀번호를 한 번 틀릴 때마다
 // 같은 요청이 두 번 나가 5회 제한(MEETING_PASSWORD_RATE_LIMITED)이 두 배로 빨리 찬다.
-const TOKEN_FAILURE_CODES = new Set(["TOKEN_INVALID", "TOKEN_UNREADABLE", "TOKEN_REVOKED", "UNAUTHORIZED", "GATEWAY_AUTH_REQUIRED", "GATEWAY_TOKEN_INVALID", "GATEWAY_TOKEN_REVOKED"]);
+const TOKEN_FAILURE_CODES = new Set(["TOKEN_INVALID", "TOKEN_REVOKED", "UNAUTHORIZED", "GATEWAY_AUTH_REQUIRED", "GATEWAY_TOKEN_INVALID", "GATEWAY_TOKEN_REVOKED"]);
 export const isTokenFailure = (status: number, errorCode: string) => status === 401 && TOKEN_FAILURE_CODES.has(errorCode);
 
 function buildUrl(path: string, query?: RequestOptions["query"]) {
@@ -180,6 +180,18 @@ export async function openStream(path: string, signal?: AbortSignal, refreshed =
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = USE_MOCK ? await mockStream(path, headers, signal) : await fetch(API_BASE_URL + path, { headers, signal });
   return retryStreamOnce(res, refreshed, () => openStream(path, signal, true, extraHeaders));
+}
+
+// AI-API-05 전용: POST 본문 + Idempotency-Key를 실어 SSE 스트림을 연다(공통 JSON Wrapper 없음).
+export async function openMessageStream(path: string, body: unknown, idemKey: string, signal?: AbortSignal, refreshed = false): Promise<Response> {
+  const token = tokenStore.get();
+  const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json", "Idempotency-Key": idemKey };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = USE_MOCK
+    ? await mockStream(path, headers, signal, body)
+    : await fetch(API_BASE_URL + path, { method: "POST", headers, body: JSON.stringify(body), signal });
+  // 같은 Idempotency-Key로 재시도하므로 서버가 이미 접수했더라도 중복 실행되지 않는다.
+  return retryStreamOnce(res, refreshed, () => openMessageStream(path, body, idemKey, signal, true));
 }
 
 let refreshing: Promise<boolean> | null = null;
