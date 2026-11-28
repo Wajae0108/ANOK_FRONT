@@ -33,6 +33,36 @@ describe("요청 형태", () => {
     }));
   });
 
+  it("자료(material)를 본문에 그대로 담는다", async () => {
+    vi.mocked(request).mockResolvedValue({ jobId: "job_2", state: "QUEUED" });
+    await asst.createJob({ text: "요약해줘", projectId: "p1", material: "로그 내용" });
+    expect(vi.mocked(request).mock.calls[0][0]).toMatchObject({ body: { text: "요약해줘", projectId: "p1", material: "로그 내용" } });
+  });
+
+  it("직접 압축: POST /rooms/{id}/compact, 본문 없이", async () => {
+    vi.mocked(request).mockResolvedValue({ version: 2, upto: 12, folded: 8, bytes: 1840, memory: { bytes: 1840, limit: 16384, summaries: 2 } });
+    const r = await asst.compactRoom("room_1");
+    const opts = vi.mocked(request).mock.calls[0][0];
+    expect(opts).toMatchObject({ method: "POST", path: "/api/ai/assistant/rooms/room_1/compact", auth: "bearer" });
+    expect(opts.body).toBeUndefined();
+    expect(r.folded).toBe(8);
+  });
+
+  it("프로젝트 끝내기: POST /projects/{id}/purge, 확인 이름을 confirm으로", async () => {
+    vi.mocked(request).mockResolvedValue({ projectId: "p1", rooms: 3, messages: 41, summaries: 2, jobs: 9, resultFiles: 9 });
+    await asst.purgeProject("p1", "로컬 테스트 프로젝트");
+    expect(vi.mocked(request).mock.calls[0][0]).toMatchObject({
+      method: "POST", path: "/api/ai/assistant/projects/p1/purge", auth: "bearer", body: { confirm: "로컬 테스트 프로젝트" },
+    });
+  });
+
+  it("요청 크기는 UTF-8 바이트로 센다(한글 1자 = 3바이트)", () => {
+    expect(asst.utf8Bytes("abc")).toBe(3);
+    expect(asst.utf8Bytes("가나")).toBe(6);
+    expect(asst.fmtBytes(512)).toBe("512B");
+    expect(asst.fmtBytes(3277)).toBe("3.2KB");
+  });
+
   it("중지는 본문 없이 보낸다(게이트웨이가 Content-Type 없는 요청을 기대한다)", async () => {
     vi.mocked(request).mockResolvedValue({ jobId: "job_1", state: "STOPPED" });
     await asst.cancelJob("job_1");

@@ -93,6 +93,24 @@ export const createRoom = (b: { projectId: Uuid; title: string }) => request<Roo
 export const listRooms = (q: { projectId?: Uuid } = {}) => request<RoomSummary[]>({ method: "GET", path: "/api/ai/assistant/rooms", query: q, ...auth });
 export const getRoom = (roomId: string) => request<RoomDetail>({ method: "GET", path: `/api/ai/assistant/rooms/${roomId}`, ...auth });
 
+export interface CompactResponse { version: number; upto: number; folded: number; bytes: number; memory: RoomMemory }
+/** 지난 대화를 지금 요약에 접는다(최근 keepRecent개는 원문으로 남김, 몇십 초~몇 분). 본문 없이 보낸다.
+ *  진행 중 작업이 있으면 409 ROOM_BUSY, 접을 것이 없으면 409 NOTHING_TO_COMPACT. */
+export const compactRoom = (roomId: string) =>
+  request<CompactResponse>({ method: "POST", path: `/api/ai/assistant/rooms/${roomId}/compact`, ...auth });
+
+export interface PurgeResponse { projectId: Uuid; rooms: number; messages: number; summaries: number; jobs: number; resultFiles: number }
+/** 프로젝트 끝내기: 그 프로젝트 채팅방 전부(모든 구성원의 것)·대화·요약·작업·결과 파일을 지운다. 되돌릴 수 없다.
+ *  MANAGER만(아니면 403 NOT_PROJECT_MANAGER), confirm은 프로젝트 이름 그대로(다르면 400 CONFIRM_NAME_MISMATCH). */
+export const purgeProject = (projectId: Uuid, confirm: string) =>
+  request<PurgeResponse>({ method: "POST", path: `/api/ai/assistant/projects/${projectId}/purge`, body: { confirm }, ...auth });
+
+/** text + material + 이어 붙인 문서의 한도(1MB). */
+export const JOB_REQUEST_MAX_BYTES = 1_048_576;
+export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+/** 기억 크기 표시: 1024 미만은 B, 그 이상은 KB(소수 한 자리). */
+export const fmtBytes = (n: number) => (n < 1024 ? `${n}B` : `${(n / 1024).toFixed(1)}KB`);
+
 // ───────────────────────── 토큰 ─────────────────────────
 // 작업은 만들 때 보낸 액세스 토큰으로 끝까지 돌며 회사 자료를 읽는다(유효 8시간). 만료가 가까운 토큰으로 만들면 중간에 자료 읽기가 실패할 수 있어
 // 작업을 만들기 직전에 토큰이 얼마나 남았는지 보고, 모자라면 갱신한다.
