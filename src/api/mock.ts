@@ -136,7 +136,8 @@ export async function mockDownload(path: string, headers: Record<string, string>
   return downloadResponse(path, token);
 }
 
-// SSE(NTF-API-05, AI-API-05) 전용: http.ts의 openStream()/openMessageStream()이 공통 JSON Wrapper 없이 직접 호출한다.
+// SSE(NTF-API-05, 회의 채팅) 전용: http.ts의 openStream()이 공통 JSON Wrapper 없이 직접 호출한다.
+// (예전 대화형 AI 스트림(AI-API-05)은 게이트웨이에서 삭제됐다 — 아래 /api/ai/conversations mock은 호출하는 곳이 없는 잔재다. Ask ANOK은 mock을 지원하지 않는다.)
 // 실제 fetch 없이도 ReadableStream으로 text/event-stream 바디를 만들어 진짜 스트리밍을 재현한다.
 export async function mockStream(path: string, headers: Record<string, string>, signal?: AbortSignal, body?: unknown): Promise<Response> {
   await delay(80);
