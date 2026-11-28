@@ -1,6 +1,6 @@
 // 원본 녹음 합본(MP3) 받기 화면 규칙 — FRONTEND_03. 순수 함수만 둬서 화면(RecordingDownload)과 따로 시험한다.
 // 상태: CHECKING → READY / NOT_READY / UNAVAILABLE / HIDDEN → (클릭) PROCESSING → DONE | FAILED(재시도 허용)
-// 화면에는 화자 수·파일 크기·길이·삭제 시각을 보여 주지 않는다 — 서버가 일부러 주지 않는 값이다.
+// 화면에는 화자 수·삭제 시각을 보여 주지 않는다 — 서버가 일부러 주지 않는 값이다. 받는 동안에는 받은 양(MB)과 대략 진행률만 보여 준다(recordingDownloads).
 import type { RecordingAvailabilityResponse } from "../api/meeting";
 
 export type RecordingUi =

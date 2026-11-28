@@ -134,6 +134,12 @@ export function parseFilename(contentDisposition: string | null): string {
 // FILE_DOWNLOAD 라우트: 성공 시 공통 JSON Wrapper를 쓰지 않고 raw binary stream을 반환한다(§0.1 공통 응답 규격 적용 제외).
 // headers: 보고서 PDF의 x-report-pdf-unplaced / x-report-pdf-cut 같은 응답 헤더를 호출 측이 읽을 수 있게 그대로 돌려준다.
 export async function downloadFile(path: string, refreshed = false, signal?: AbortSignal): Promise<{ blob: Blob; filename: string; headers: Headers }> {
+  const res = await openDownload(path, signal, refreshed);
+  return { blob: await res.blob(), filename: parseFilename(res.headers.get("Content-Disposition")), headers: res.headers };
+}
+
+// downloadFile과 같지만 본문을 읽지 않은 성공 응답을 돌려준다 — 호출 측이 res.body.getReader()로 읽으며 받은 양을 셀 때 쓴다.
+export async function openDownload(path: string, signal?: AbortSignal, refreshed = false): Promise<Response> {
   const token = tokenStore.get();
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -149,10 +155,10 @@ export async function downloadFile(path: string, refreshed = false, signal?: Abo
     let body: any = null;
     try { body = await res.json(); } catch { /* noop */ }
     const err = new ApiError(res.status, body?.errorCode ?? DEFAULT_CODES[res.status] ?? "UNKNOWN_ERROR", body?.message ?? "다운로드에 실패했습니다.", body?.requestId);
-    if (res.status === 401 && !refreshed && (await refreshSession().catch(() => false))) return downloadFile(path, true, signal);
+    if (res.status === 401 && !refreshed && (await refreshSession().catch(() => false))) return openDownload(path, signal, true);
     throw err;
   }
-  return { blob: await res.blob(), filename: parseFilename(res.headers.get("Content-Disposition")), headers: res.headers };
+  return res;
 }
 
 // 스트림 연결 시점에 Access Token이 만료돼 401이면 refresh 후 1회 재시도한다. 갱신도 실패하면 세션 만료로 처리한다.

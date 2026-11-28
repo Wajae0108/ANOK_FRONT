@@ -11,7 +11,6 @@ import { MOCK_DEMO_ACCOUNTS, MOCK_PASSWORD, MOCK_TOTP } from "../api/mock";
 import QrCode from "../ui/QrCode";
 import logoFull from "../assets/logo/logo-full.png";
 import { useAuth } from "./AuthProvider";
-import { clearMailLinkFromUrl, readMailLink } from "./mailLink";
 
 type Mode =
   | { k: "login" }
@@ -24,6 +23,26 @@ type Mode =
   | { k: "register" }
   | { k: "verify" }
   | { k: "regcomplete"; challengeToken: string };
+
+// 메일 링크(https://anok.space/<경로>?token=...)로 들어온 경우 해당 화면을 연다. 링크를 여는 GET 자체는 토큰을 소모하지 않는다.
+//  · /auth/verify-email       회사 가입 이메일 인증 → 인증 API(POST)를 자동 호출
+//  · /auth/invitations/accept 직원 초대 수락       → 토큰을 채운 초대 수락 화면(이름·비밀번호 입력 필요)
+//  · /auth/reset-password     비밀번호 재설정       → 토큰을 채운 새 비밀번호 화면
+type EmailLinkKind = "verify" | "accept" | "reset";
+const EMAIL_LINK_PATHS: Record<string, EmailLinkKind> = {
+  "/auth/verify-email": "verify",
+  "/auth/invitations/accept": "accept",
+  "/auth/reset-password": "reset",
+};
+function readEmailLink(): { kind: EmailLinkKind; token: string } | null {
+  const kind = EMAIL_LINK_PATHS[window.location.pathname.replace(/\/+$/, "")];
+  const token = new URLSearchParams(window.location.search).get("token")?.trim();
+  return kind && token ? { kind, token } : null;
+}
+const EMAIL_LINK_NOTICE: Record<Exclude<EmailLinkKind, "verify">, string> = {
+  accept: "초대를 수락하려면 이름과 비밀번호를 입력해 주세요.",
+  reset: "새 비밀번호를 입력해 주세요.",
+};
 
 function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {
   return (
@@ -40,45 +59,18 @@ const linkCls = "text-[12px] text-indigo-500 hover:text-indigo-700 font-semibold
 
 export default function LoginScreen() {
   const { establish, sessionExpired, passwordChanged } = useAuth();
-  // 메일 링크(/auth/verify-email?token=… 등)로 들어왔으면 그 화면을 열고 코드를 미리 넣어 둔다.
-  const [mailLink] = useState(readMailLink);
-  const [mode, setMode] = useState<Mode>(() => (mailLink ? { k: mailLink.mode } : { k: "login" }));
+  const [link] = useState(readEmailLink);
+  const [mode, setMode] = useState<Mode>(() => (link ? { k: link.kind } : { k: "login" }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(() => {
-    if (!mailLink) return null;
-    return mailLink.mode === "verify" ? "이메일 인증을 확인하는 중입니다..." : "메일 링크의 코드가 입력되었습니다. 아래 내용을 확인하고 진행해 주세요.";
-  });
+  const [notice, setNotice] = useState<string | null>(() => (link && link.kind !== "verify" ? EMAIL_LINK_NOTICE[link.kind] : null));
   const [fields, setFields] = useState<Record<string, string>>({});
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [f, setF] = useState({ token: mailLink?.token ?? "", fullName: "", displayName: "", password: "" });
+  const [f, setF] = useState(() => ({ token: link && link.kind !== "verify" ? link.token : "", fullName: "", displayName: "", password: "" }));
   const [company, setCompany] = useState("");
-
-  useEffect(() => { if (mailLink) clearMailLinkFromUrl(); }, [mailLink]); // 한 번 쓰는 코드는 주소창에 남기지 않는다
-
-  // 회사 가입 인증 메일 링크는 들어오자마자 자동으로 인증한다(버튼 없이). 초대 수락·비밀번호 재설정은 입력이 필요해 자동화하지 않는다.
-  // 인증 토큰은 한 번만 쓸 수 있어서(두 번째 호출은 서버가 거절) StrictMode가 effect를 두 번 돌려도 요청은 한 번만 보낸다.
-  const autoVerified = useRef(false);
-  useEffect(() => {
-    if (mailLink?.mode !== "verify" || autoVerified.current) return;
-    autoVerified.current = true;
-    setBusy(true);
-    verifyRegistrationEmail(mailLink.token)
-      .then(r => {
-        setF(p => ({ ...p, token: "" }));
-        // challengeToken은 메모리에만 있어 새로고침하면 사라진다. 링크 코드는 이미 소진됐으므로 미리 알려 준다.
-        go({ k: "regcomplete", challengeToken: r.challengeToken }, "이메일 인증이 완료되었습니다. 이 화면에서 새로고침하면 인증을 처음부터 다시 해야 하니, 바로 이어서 진행해 주세요.");
-      })
-      .catch(e => {
-        setNotice(null);
-        setError(`${errorText(e)} 링크가 만료되었거나 이미 사용된 경우 '처음으로'에서 가입을 다시 진행해 주세요.`);
-        setFields(fieldErrorMap(e));
-      })
-      .finally(() => setBusy(false));
-  }, [mailLink]);
 
   function go(next: Mode, msg: string | null = null) {
     setMode(next); setError(null); setFields({}); setCode(""); setNotice(msg);
@@ -138,6 +130,21 @@ export default function LoginScreen() {
     await startCompanyRegistration({ companyName: company.trim(), adminEmail: email.trim() });
     go({ k: "verify" }, "입력하신 이메일로 인증 코드를 보냈습니다. 메일의 코드를 입력해 주세요.");
   });
+  // 메일 링크로 들어온 경우: 토큰이 주소창·방문 기록에 남지 않게 URL을 먼저 정리한다(토큰은 화면 상태에만 둔다).
+  // 이메일 인증은 입력할 것이 없으므로 인증을 한 번만 자동 호출한다(StrictMode에서 effect가 두 번 실행돼도 ref로 막는다).
+  const linkHandled = useRef(false);
+  useEffect(() => {
+    if (!link || linkHandled.current) return;
+    linkHandled.current = true;
+    window.history.replaceState(null, "", "/");
+    if (link.kind !== "verify") return;
+    run(async () => {
+      const r = await verifyRegistrationEmail(link.token);
+      go({ k: "regcomplete", challengeToken: r.challengeToken }, "이메일 인증이 완료되었습니다. 관리자 계정 정보를 입력해 주세요.");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link]);
+
   const submitVerify = () => run(async () => {
     const r = await verifyRegistrationEmail(f.token.trim());
     setF(p => ({ ...p, token: "" }));

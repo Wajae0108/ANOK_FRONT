@@ -17,7 +17,7 @@ import DocumentDetailScreen from "./documents/DocumentDetailScreen";
 import MeetingsScreen from "./meetings/MeetingsScreen";
 import MeetingDetailScreen from "./meetings/MeetingDetailScreen";
 import PostprocessPopup from "./meetings/PostprocessPopup";
-import AIScreen from "./ai/AIScreen";
+import RecordingDownloadToasts from "./meetings/RecordingDownloadToasts";import AIScreen from "./ai/AIScreen";
 import { useNotificationCenter } from "./notifications/shared";
 import NotificationToasts from "./notifications/NotificationToasts";
 import { useLoad } from "./ui/kit";
@@ -86,6 +86,9 @@ function AuthGate() {
   return <MainApp key={me.userId} me={me} />;
 }
 
+// 화면 오른쪽 아래 전역 토스트 자리: 회의 후처리 팝업과 녹음 다운로드 진행 표시가 여기에 함께 쌓인다(화면을 옮겨도 남는다).
+const TOAST_DOCK = "fixed right-5 bottom-5 z-[60] flex flex-col gap-3 w-[340px] max-w-[calc(100vw-2.5rem)]";
+
 const BREADCRUMBS: Partial<Record<Screen, string[]>> = {
   home:               ["Anok", "홈"],
   projects:           ["Anok", "Work", "프로젝트"],
@@ -130,6 +133,7 @@ function MainApp({ me }: { me: CurrentUserResponse }) {
         <AdminShell user={user} tab={adminTab} onTabChange={t => navigate("company-admin", { adminTab: t })} navigate={navigate} onLogout={logout} onOpenAccount={() => setShowAccount(true)}>
           <CompanyAdminScreen tab={adminTab} />
         </AdminShell>
+        <div className={TOAST_DOCK}><RecordingDownloadToasts /></div>
         {showAccount && <MyAccountModal onClose={() => setShowAccount(false)} />}
       </>
     );
@@ -151,7 +155,10 @@ function MainApp({ me }: { me: CurrentUserResponse }) {
         {screen === "ai"                && <AIScreen key={ctx.aiQuestion ?? ""} initialQuestion={ctx.aiQuestion} />}
         {screen === "company-admin"     && <AccessDenied message="회사 관리자만 접근할 수 있습니다." />}
       </WorkspaceShell>
-      <PostprocessPopup navigate={navigate} />
+      <div className={TOAST_DOCK}>
+        <PostprocessPopup navigate={navigate} />
+        <RecordingDownloadToasts />
+      </div>
       <NotificationToasts latest={notif.latest} navigate={navigate} onRead={notif.markRead} />
       {showAccount && <MyAccountModal onClose={() => setShowAccount(false)} />}
     </>
