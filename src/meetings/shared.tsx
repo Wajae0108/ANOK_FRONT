@@ -145,7 +145,7 @@ export const MATERIALIZE_FAILURE_TEXT: Record<string, string> = {
 // 회의 자료(첨부) 처리 상태. READY만 AI 근거로 쓰인다. FAILED는 보고서·후보 생성을 막지 않고 그 파일만 근거에서 빠진다.
 const ATT_LABEL: Record<DocumentProcessingStatus, string> = {
   NOT_REQUESTED: "처리 전", QUEUED: "대기 중", PARSING: "글자 추출 중", PARSED: "글자 추출 완료", EMBEDDING: "색인 중",
-  READY: "AI 근거로 사용 가능", FAILED: "처리 실패", BLOCKED_BY_POLICY: "정책으로 AI 사용 안 함", STALE: "문서가 바뀌어 다시 처리 필요",
+  READY: "AI 근거로 사용 가능", COMPLETED: "AI 근거로 사용 가능", FAILED: "처리 실패", NOT_SUPPORTED: "AI가 읽지 못하는 형식", BLOCKED_BY_POLICY: "정책으로 AI 사용 안 함", STALE: "문서가 바뀌어 다시 처리 필요",
 };
 export const ATTACHMENT_BUSY: DocumentProcessingStatus[] = ["QUEUED", "PARSING", "PARSED", "EMBEDDING"];
 export const ATTACHMENT_FAILURE_TEXT: Record<string, string> = {
@@ -157,7 +157,7 @@ export const ATTACHMENT_FAILURE_TEXT: Record<string, string> = {
 export function AttachmentStatusBadge({ status, failureCode }: { status?: DocumentProcessingStatus; failureCode?: string | null }) {
   if (!status) return null;
   const busy = ATTACHMENT_BUSY.includes(status);
-  const cls = status === "READY" ? "bg-emerald-50 text-emerald-600" : status === "FAILED" ? "bg-rose-50 text-rose-500" : busy ? "bg-indigo-50 text-indigo-600" : "bg-slate-100 text-slate-500";
+  const cls = status === "READY" || status === "COMPLETED" ? "bg-emerald-50 text-emerald-600" : status === "FAILED" || status === "NOT_SUPPORTED" ? "bg-rose-50 text-rose-500" : busy ? "bg-indigo-50 text-indigo-600" : "bg-slate-100 text-slate-500";
   return (
     <span title={failureCode ? ATTACHMENT_FAILURE_TEXT[failureCode] ?? failureCode : undefined} className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${cls}`}>
       {busy && <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />}{ATT_LABEL[status]}

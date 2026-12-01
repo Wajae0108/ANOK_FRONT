@@ -118,9 +118,12 @@ function MainApp({ me }: { me: CurrentUserResponse }) {
   const projects = projectsLoad.data ?? [];
 
   // 화면을 옮길 때마다 이전 화면의 맥락(열린 업무 등)을 비운다.
+  // 마지막으로 연 프로젝트. Ask ANOK이 요청에 기본 projectId로 쓴다(채팅방 밖에서 요청해도 열린 프로젝트를 보낸다).
+  const [lastProjectId, setLastProjectId] = useState<string | undefined>(undefined);
   function navigate(s: Screen, newCtx?: NavCtx) {
     setScreen(s);
     setCtx(newCtx ?? {});
+    if (newCtx?.projectId) setLastProjectId(newCtx.projectId);
   }
 
   const isAdmin = user.companyRole === "ADMIN";
@@ -152,7 +155,7 @@ function MainApp({ me }: { me: CurrentUserResponse }) {
         {screen === "meetings"          && <MeetingsScreen navigate={navigate} />}
         {screen === "meeting-detail"    && (ctx.meetingId ? <MeetingDetailScreen meetingId={ctx.meetingId} navigate={navigate} /> : <AccessDenied />)}
         {screen === "document-detail"   && (ctx.docId ? <DocumentDetailScreen docId={ctx.docId} backMeetingId={ctx.fromMeetingId} navigate={navigate} /> : <AccessDenied />)}
-        {screen === "ai"                && <AIScreen key={ctx.aiQuestion ?? ""} initialQuestion={ctx.aiQuestion} />}
+        {screen === "ai"                && <AIScreen key={ctx.aiQuestion ?? ""} initialQuestion={ctx.aiQuestion} initialProjectId={ctx.projectId ?? lastProjectId} />}
         {screen === "company-admin"     && <AccessDenied message="회사 관리자만 접근할 수 있습니다." />}
       </WorkspaceShell>
       <div className={TOAST_DOCK}>

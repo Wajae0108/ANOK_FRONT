@@ -9,7 +9,8 @@ export type DocumentStatus = "ACTIVE" | "ARCHIVED";
 export type OwnerAccessState = "ACTIVE" | "SUSPENDED_BY_IDENTITY";
 export type AclPermission = "EDITOR" | "VIEWER" | "DENY";
 export type AclStatus = "ACTIVE" | "SUSPENDED_BY_IDENTITY" | "REVOKED";
-export type DocumentProcessingStatus = "NOT_REQUESTED" | "QUEUED" | "PARSING" | "PARSED" | "EMBEDDING" | "READY" | "BLOCKED_BY_POLICY" | "FAILED" | "STALE";
+// 2026-12-01(DR-105): 문서를 올리거나 새 판본·프로젝트 첨부 때 문서 서비스가 AI 처리를 스스로 요청한다 → QUEUED → 처리 중 → COMPLETED(또는 FAILED·BLOCKED_BY_POLICY·NOT_SUPPORTED).
+export type DocumentProcessingStatus = "NOT_REQUESTED" | "QUEUED" | "PARSING" | "PARSED" | "EMBEDDING" | "READY" | "COMPLETED" | "BLOCKED_BY_POLICY" | "FAILED" | "NOT_SUPPORTED" | "STALE";
 export type ExternalAiPolicy = "INHERIT" | "ALLOWED" | "BLOCKED";
 export type SensitivityClassification = "INTERNAL" | "CONFIDENTIAL" | "PII" | "CORE_TRADE_SECRET";
 export type EffectivePermission = "NONE" | "VIEWER" | "EDITOR" | "OWNER";
