@@ -108,6 +108,25 @@ const MESSAGES: Record<string, string> = {
   ANSWER_NOT_AN_OPTION: "선택지에 없는 답입니다.",
   ANSWER_EVERY_QUESTION: "모든 질문에 답해 주세요.",
   ANSWER_TOO_LARGE: "직접 적은 답이 너무 깁니다.",
+  ANSWER_TEXT_REQUIRED: "이 선택지는 내용을 적어야 합니다.",
+  PURPOSE_TOO_LONG: "적은 내용이 너무 깁니다. 줄여서 다시 보내 주세요.",
+  MATERIAL_HAS_FENCE: "붙인 자료에 쓸 수 없는 구분 기호(```)가 있습니다. 지우고 다시 보내 주세요.",
+  MATERIAL_TOO_SHORT: "붙인 자료가 너무 짧습니다. 내용을 더 붙여 주세요.",
+  DOCUMENT_IDS_INVALID: "고른 문서를 확인할 수 없습니다. 1~3개를 다시 골라 주세요.",
+  DOCUMENT_TITLES_INVALID: "문서 제목이 올바르지 않습니다. 다시 골라 주세요.",
+  DOCUMENTS_NOT_FOR_OPTION: "이 선택지에는 문서를 붙일 수 없습니다.",
+  NOTHING_TO_RETRY: "다시 시도할 수 없는 요청입니다. 새로 요청해 주세요.",
+  MEMORY_OFF: "AI 기억이 꺼져 있습니다.",
+  MEMORY_FULL: "기억할 수 있는 개수를 넘었습니다. 쓰지 않는 기억을 지운 뒤 다시 시도해 주세요.",
+  MEMORY_EXISTS: "이미 같은 기억이 있습니다.",
+  MEMORY_SENSITIVE: "개인정보나 비밀번호처럼 보이는 내용은 기억할 수 없습니다.",
+  MEMORY_TOO_LONG: "기억할 내용이 너무 깁니다.",
+  MEMORY_NOT_ALLOWED: "이 내용은 기억할 수 없습니다.",
+  MEMORY_NO_PROJECT: "프로젝트를 먼저 골라 주세요.",
+  MEMORY_NEED_MANAGER: "프로젝트 관리자만 할 수 있습니다.",
+  MEMORY_NEED_ADMIN: "회사 관리자만 할 수 있습니다.",
+  MEMORY_NOT_FOUND: "기억을 찾을 수 없습니다.",
+  MEMORY_NOT_PENDING: "이미 처리된 승인 요청입니다.",
   ROOM_NOT_FOUND: "채팅방을 찾을 수 없습니다.",
   ROOM_PROJECT_MISMATCH: "채팅방이 속한 프로젝트와 다릅니다.",
   ROOM_TITLE_INVALID: "채팅방 이름은 1~80자여야 합니다.",
@@ -325,6 +344,15 @@ const FIELD_REASONS: Record<string, string> = {
   Max: "허용 범위를 벗어났습니다",
   INVALID: "입력값이 올바르지 않습니다",
 };
+
+/** 서버가 응답에 message를 주지 않았을 때 http 계층이 넣는 기본 문구. */
+const NO_SERVER_MESSAGE = "요청을 처리할 수 없습니다.";
+
+/** 업무지능 서비스(/api/ai/assistant/**) 오류: 서버 message가 있으면 그대로, 없으면 코드→문구 표(errorText). */
+export function aiErrorText(e: unknown): string {
+  if (e instanceof ApiError && e.status > 0 && e.message && e.message !== NO_SERVER_MESSAGE) return e.message;
+  return errorText(e);
+}
 
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) return MESSAGES[e.errorCode] ?? (e.status >= 500 ? "서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요." : e.message);

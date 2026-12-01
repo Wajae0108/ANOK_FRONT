@@ -24,16 +24,18 @@ export function DocumentStatusBadge({ status }: { status: DocumentStatus }) {
   return <span className={`inline-flex text-[10px] font-bold px-2.5 py-0.5 rounded-full ${status === "ACTIVE" ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-500"}`}>{STATUS_LABEL[status]}</span>;
 }
 
+// 문서 목록·상세의 작은 표시: AI가 읽는 중 / AI 사용 가능 / 읽지 못함.
 const PROCESSING_LABEL: Record<DocumentProcessingStatus, string> = {
-  NOT_REQUESTED: "AI 처리 안 함", QUEUED: "대기 중", PARSING: "분석 중", PARSED: "분석 완료", EMBEDDING: "임베딩 중",
-  READY: "AI 검색 가능", BLOCKED_BY_POLICY: "정책상 차단", FAILED: "처리 실패", STALE: "재처리 필요",
+  NOT_REQUESTED: "AI 처리 안 함", QUEUED: "AI가 읽는 중", PARSING: "AI가 읽는 중", PARSED: "AI가 읽는 중", EMBEDDING: "AI가 읽는 중",
+  READY: "AI 사용 가능", COMPLETED: "AI 사용 가능", BLOCKED_BY_POLICY: "정책상 AI 사용 안 함", FAILED: "AI가 읽지 못함", NOT_SUPPORTED: "AI가 읽지 못하는 형식", STALE: "다시 처리 필요",
 };
 const PROCESSING_CLS: Record<DocumentProcessingStatus, string> = {
   NOT_REQUESTED: "bg-slate-100 text-slate-400", QUEUED: "bg-amber-50 text-amber-600", PARSING: "bg-amber-50 text-amber-600", PARSED: "bg-amber-50 text-amber-600",
-  EMBEDDING: "bg-amber-50 text-amber-600", READY: "bg-emerald-50 text-emerald-600", BLOCKED_BY_POLICY: "bg-rose-50 text-rose-600", FAILED: "bg-rose-50 text-rose-600", STALE: "bg-slate-100 text-slate-500",
+  EMBEDDING: "bg-amber-50 text-amber-600", READY: "bg-emerald-50 text-emerald-600", COMPLETED: "bg-emerald-50 text-emerald-600", BLOCKED_BY_POLICY: "bg-rose-50 text-rose-600",
+  FAILED: "bg-rose-50 text-rose-600", NOT_SUPPORTED: "bg-rose-50 text-rose-600", STALE: "bg-slate-100 text-slate-500",
 };
 export function ProcessingBadge({ status }: { status: DocumentProcessingStatus }) {
-  return <span className={`inline-flex text-[10px] font-bold px-2.5 py-0.5 rounded-full ${PROCESSING_CLS[status]}`}>{PROCESSING_LABEL[status]}</span>;
+  return <span className={`inline-flex text-[10px] font-bold px-2.5 py-0.5 rounded-full ${PROCESSING_CLS[status] ?? "bg-slate-100 text-slate-500"}`}>{PROCESSING_LABEL[status] ?? status}</span>;
 }
 
 export function fmtDate(iso?: string | null) { return iso ? new Date(iso).toLocaleDateString("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit" }) : "-"; }
