@@ -95,7 +95,14 @@ export interface MemoryItem {
 }
 
 export interface ElicitOption { token: string; label: string; freeText: boolean; /** 문서 선택 화면으로 고른다(PICK_DOCUMENT). */ pickDocuments?: boolean }
-export interface ElicitQuestion { questionRef: string; axis?: string; text: string; reasonText?: string; options: ElicitOption[] }
+export interface ElicitQuestion {
+  questionRef: string; axis?: string; text: string; reasonText?: string; options: ElicitOption[];
+  /** 선택 질문(예: '내 생각·방향', axis VIEW). 비워 두면 화면이 SKIP으로 채워 보낸다. 다른 질문에는 이 칸이 없다. */
+  optional?: boolean;
+  templateId?: string; slots?: string[]; attempt?: number;
+}
+/** 선택 질문 직접 쓰기 글자 수 한도(넘으면 400). */
+export const OPTIONAL_ANSWER_MAX_CHARS = 500;
 export interface ElicitCard { cardRef: string; expiresAt: Rfc3339; questions: ElicitQuestion[] }
 export interface ChoiceOption { token: string; label: string; freeText?: boolean; pickDocuments?: boolean }
 export interface ChoiceQuestion {
