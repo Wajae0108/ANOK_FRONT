@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import * as asst from "../api/assistant";
-import type { AnswerDocument, AnswerRequest, ChoiceOption, ContextGap, ElicitAnswer, ElicitOption, JobEnd, JobResult, JobState, MemoryItem, NextAction, StageEvent } from "../api/assistant";
+import type { AnswerDocument, AnswerRequest, ChoiceOption, ContextGap, ElicitAnswer, ElicitOption, ElicitQuestion, JobEnd, JobResult, JobState, MemoryItem, NextAction, StageEvent } from "../api/assistant";
 import { aiErrorText } from "../api/errors";
 import Markdown from "../ui/Markdown";
 import { Badge, Button, Card } from "../ui/kit";
@@ -303,11 +303,36 @@ function MemoryUsedRow({ m, onOpenSettings }: { m: MemoryItem; onOpenSettings: (
 }
 
 // ───────────────────────── 보강 카드(ELICIT) ─────────────────────────
-type CardPick = { token: string; text: string; docs: PickedDocument[] };
-type Picks = Record<string, CardPick | undefined>;
+export type CardPick = { token: string; text: string; docs: PickedDocument[] };
+export type Picks = Record<string, CardPick | undefined>;
 
 const optionReady = (o: ElicitOption | ChoiceOption | undefined, p: CardPick | undefined) =>
   !!o && !!p && (o.pickDocuments ? p.docs.length > 0 : !o.freeText || p.text.trim().length > 0);
+
+/** 이 질문의 답이 갖춰졌는지. 선택 질문(optional)은 비워 둬도 된다(SKIP으로 보낸다). */
+export const questionReady = (q: ElicitQuestion, p: CardPick | undefined) =>
+  !!q.optional || optionReady(q.options.find(o => o.token === p?.token), p);
+
+/** 카드의 모든 질문에 대한 답(한 번에 보낸다)과 사용자 말풍선 요약.
+ *  선택 질문을 고르지 않았거나 입력칸이 비어 있으면 {questionRef, token: "SKIP"}으로 채운다. */
+export function buildCardAnswers(questions: ElicitQuestion[], picks: Picks): { answers: ElicitAnswer[]; summary: string } {
+  const answers: ElicitAnswer[] = [];
+  const parts: string[] = [];
+  for (const q of questions) {
+    const p = picks[q.questionRef];
+    const opt = q.options.find(o => o.token === p?.token);
+    if (!opt || !p || !optionReady(opt, p)) {
+      if (q.optional) { answers.push({ questionRef: q.questionRef, token: "SKIP" }); continue; }
+      throw new Error(`unanswered question ${q.questionRef}`);
+    }
+    // 문서는 PICK_DOCUMENT 선택지에만(text는 비운다), text는 freeText 선택지에만 보낸다.
+    if (opt.pickDocuments) answers.push({ questionRef: q.questionRef, token: p.token, ...pickedFields(p.docs) });
+    else answers.push({ questionRef: q.questionRef, token: p.token, ...(opt.freeText ? { text: p.text.trim() } : {}) });
+    if (q.optional && opt.token === "SKIP") continue;
+    parts.push(opt.pickDocuments ? `Anok 문서: ${p.docs.map(d => d.title).join(", ")}` : opt.freeText ? p.text.trim() : opt.label);
+  }
+  return { answers, summary: parts.join(" · ") };
+}
 
 export function ElicitCardView({ result, disabled, onSubmit }: { result: JobResult; disabled?: boolean; onSubmit: (answers: ElicitAnswer[], summary: string) => Promise<void> }) {
   const card = result.card!;
@@ -316,22 +341,12 @@ export function ElicitCardView({ result, disabled, onSubmit }: { result: JobResu
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const expired = Date.parse(card.expiresAt) < Date.now();
-  const complete = card.questions.every(q => optionReady(q.options.find(o => o.token === picks[q.questionRef]?.token), picks[q.questionRef]));
+  const complete = card.questions.every(q => questionReady(q, picks[q.questionRef]));
+  const required = card.questions.filter(q => !q.optional).length;
   const setPick = (ref: string, p: Partial<CardPick>) => setPicks(s => ({ ...s, [ref]: { token: "", text: "", docs: [], ...s[ref], ...p } }));
 
   async function submit() {
-    const answers: ElicitAnswer[] = card.questions.map(q => {
-      const p = picks[q.questionRef]!;
-      const opt = q.options.find(o => o.token === p.token)!;
-      // 문서는 PICK_DOCUMENT 선택지에만(text는 비운다), text는 freeText 선택지에만 보낸다.
-      if (opt.pickDocuments) return { questionRef: q.questionRef, token: p.token, ...pickedFields(p.docs) };
-      return { questionRef: q.questionRef, token: p.token, ...(opt.freeText ? { text: p.text.trim() } : {}) };
-    });
-    const summary = card.questions.map(q => {
-      const p = picks[q.questionRef]!;
-      const opt = q.options.find(o => o.token === p.token)!;
-      return opt.pickDocuments ? `Anok 문서: ${p.docs.map(d => d.title).join(", ")}` : opt.freeText ? p.text.trim() : opt.label;
-    }).join(" · ");
+    const { answers, summary } = buildCardAnswers(card.questions, picks);
     setSending(true); setError(null);
     try { await onSubmit(answers, summary); }
     catch (e) { setError(aiErrorText(e)); } // 받을 때 바로 검사한다 — 카드에서 바로 고치게 한다
@@ -343,13 +358,16 @@ export function ElicitCardView({ result, disabled, onSubmit }: { result: JobResu
     <Card className="p-4 space-y-4 w-full max-w-xl">
       <div>
         <p className="text-[13px] font-bold text-slate-800">{result.docType ? `‘${result.docType}’을(를) 만들려면 몇 가지 확인이 필요합니다` : "몇 가지 확인이 필요합니다"}</p>
-        <p className="text-[11px] text-slate-400 mt-0.5">{card.questions.length > 1 ? `질문 ${card.questions.length}개에 모두 답한 뒤 한 번에 보내 주세요. ` : ""}건너뛰기 선택지도 답입니다.</p>
+        <p className="text-[11px] text-slate-400 mt-0.5">{required > 1 ? `질문 ${required}개에 모두 답한 뒤 한 번에 보내 주세요. ` : ""}건너뛰기 선택지도 답입니다.{required < card.questions.length ? " ‘선택’ 질문은 비워 둬도 됩니다." : ""}</p>
       </div>
       {card.questions.map((q, qi) => {
         const p = picks[q.questionRef];
         return (
           <fieldset key={q.questionRef} className="space-y-1.5" disabled={locked}>
-            <legend className="text-[13px] font-semibold text-slate-700">{card.questions.length > 1 ? `${qi + 1}. ` : ""}{q.text}</legend>
+            <legend className="text-[13px] font-semibold text-slate-700">
+              {card.questions.length > 1 ? `${qi + 1}. ` : ""}{q.text}
+              {q.optional && <Badge tone="neutral" className="ml-1.5 align-middle">선택</Badge>}
+            </legend>
             {q.reasonText && <p className="text-[11px] text-slate-400">{q.reasonText}</p>}
             {q.options.map(o => {
               const checked = p?.token === o.token;
@@ -360,11 +378,13 @@ export function ElicitCardView({ result, disabled, onSubmit }: { result: JobResu
                       onChange={() => { setPick(q.questionRef, { token: o.token }); if (o.pickDocuments && !(p?.docs.length)) setPickerFor({ questionRef: q.questionRef, token: o.token }); }} />
                     {o.label}
                   </label>
-                  {checked && o.freeText && !o.pickDocuments && (
+                  {checked && o.freeText && !o.pickDocuments && (<>
                     <textarea value={p?.text ?? ""} onChange={e => setPick(q.questionRef, { text: e.target.value })}
-                      rows={o.token === "PASTE" ? 5 : 2} placeholder={o.token === "PASTE" ? "자료를 붙여 넣어 주세요" : "직접 적어 주세요"} aria-label={`${q.text} — 직접 입력`}
+                      rows={o.token === "PASTE" ? 5 : 2} maxLength={q.optional ? asst.OPTIONAL_ANSWER_MAX_CHARS : undefined}
+                      placeholder={o.token === "PASTE" ? "자료를 붙여 넣어 주세요" : q.optional ? "생각이 있으면 적어 주세요 (비워 두면 건너뜁니다)" : "직접 적어 주세요"} aria-label={`${q.text} — 직접 입력`}
                       className="mt-1.5 w-full border border-slate-200 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-indigo-300 resize-y" />
-                  )}
+                    {q.optional && <p className="text-[10px] text-slate-400 text-right">{(p?.text ?? "").length}/{asst.OPTIONAL_ANSWER_MAX_CHARS}</p>}
+                  </>)}
                   {checked && o.pickDocuments && (
                     <PickedDocsLine docs={p?.docs ?? []} onEdit={() => setPickerFor({ questionRef: q.questionRef, token: o.token })} />
                   )}

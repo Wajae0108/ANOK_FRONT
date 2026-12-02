@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import * as asst from "../api/assistant";
 import type { AnswerRequest, ContextGap, ElicitAnswer, JobEnd, JobResult, JobState, NextAction, RoomMemory, RoomMessage, RoomSummary } from "../api/assistant";
 import { USE_MOCK } from "../api/config";
-import { aiErrorText } from "../api/errors";
+import { ApiError, aiErrorText } from "../api/errors";
 import * as prj from "../api/project";
 import { useAuth } from "../auth/AuthProvider";
 import Markdown from "../ui/Markdown";
@@ -80,6 +80,8 @@ function AssistantScreen({ initialQuestion, initialProjectId }: { initialQuestio
   const [sendError, setSendError] = useState<string | null>(null);
   const [memory, setMemory] = useState<RoomMemory | null>(null);
   const [compacting, setCompacting] = useState(false);
+  /** 요약 기능 설정이 빠짐(503 COMPACTION_NOT_CONFIGURED) — 다시 누르게 하지 않는다. */
+  const [compactUnavailable, setCompactUnavailable] = useState(false);
   const [memoryNote, setMemoryNote] = useState<string | null>(null);
   const [materialOpen, setMaterialOpen] = useState(false);
   const [material, setMaterial] = useState("");
@@ -153,7 +155,11 @@ function AssistantScreen({ initialQuestion, initialProjectId }: { initialQuestio
       if (gen !== genRef.current) return;
       setMemory(r.memory);
       setMemoryNote(`메시지 ${r.folded}개를 요약에 접었습니다 (요약 ${r.version}판).`);
-    } catch (e) { if (gen === genRef.current) setMemoryNote(aiErrorText(e)); }
+    } catch (e) {
+      if (gen !== genRef.current) return;
+      setMemoryNote(aiErrorText(e));
+      if (e instanceof ApiError && e.errorCode === "COMPACTION_NOT_CONFIGURED") setCompactUnavailable(true);
+    }
     finally { if (gen === genRef.current) setCompacting(false); }
   }
 
@@ -412,7 +418,7 @@ function AssistantScreen({ initialQuestion, initialProjectId }: { initialQuestio
       </div>
 
       {projectId && roomId && memory && !scopeError && (
-        <MemoryBar memory={memory} note={memoryNote} compacting={compacting} disabled={busy} onCompact={() => void compact()} />
+        <MemoryBar memory={memory} note={memoryNote} compacting={compacting} disabled={busy || compactUnavailable} onCompact={() => void compact()} />
       )}
       {purgeNote && <p className="shrink-0 px-6 py-2 text-[12px] text-emerald-700 bg-emerald-50 border-b border-emerald-100" role="status">{purgeNote}</p>}
       {purgeOpen && project && <PurgeDialog projectName={project.name} onClose={() => setPurgeOpen(false)} onConfirm={purge} />}
@@ -599,7 +605,7 @@ function MemoryBar({ memory, note, compacting, disabled, onCompact }: {
         <button onClick={onCompact} disabled={disabled || compacting || foldable === 0}
           title={foldable === 0 ? `최근 ${memory.keepRecent ?? 4}개 메시지는 원문으로 남겨 두어 아직 압축할 대화가 없습니다` : `지난 메시지 ${foldable}개를 요약에 접습니다`}
           className="ml-auto text-indigo-500 font-semibold hover:text-indigo-700 disabled:text-slate-300 disabled:cursor-not-allowed">
-          {compacting ? "압축하는 중... (몇십 초~몇 분)" : foldable > 0 ? `지금 압축 (${foldable}개)` : "지금 압축"}
+          {compacting ? "대화를 정리하고 있습니다... (몇십 초 걸릴 수 있습니다)" : foldable > 0 ? `지금 압축 (${foldable}개)` : "지금 압축"}
         </button>
       </div>
       {note && <p className="text-slate-500" role="status">{note}</p>}
@@ -653,8 +659,10 @@ function UserBubble({ text }: { text: string }) {
 function HistoryMessage({ m }: { m: RoomMessage }) {
   if (m.role === "USER") return <UserBubble text={m.text} />;
   const needsReview = m.meta?.status === "REVIEW_NEEDED" || m.meta?.review?.state === "REVIEW_NEEDED";
+  // AI가 다음 요청 때 맥락으로 읽지 않는 알림(실패·시스템 알림)은 흐리게 보여 준다.
+  const skipped = m.role === "NOTICE" && m.meta?.context === "SKIP";
   return (
-    <div className="flex gap-3">
+    <div className={`flex gap-3 ${skipped ? "opacity-60" : ""}`} title={skipped ? "AI가 다음 요청 때 참고하지 않는 알림입니다" : undefined}>
       <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0 text-indigo-400 mt-0.5"><AiIcon /></div>
       {/* NOTICE = 문서 없이 끝난 결과의 userMessage(멈춤·실패·기억 저장 등). 답 말풍선으로 보여 준다. */}
       <div className={`max-w-[85%] px-4 py-3 rounded-2xl rounded-tl-sm border text-[13px] break-words ${m.role === "NOTICE" ? "bg-slate-50 border-slate-100 text-slate-600" : "bg-white border-slate-100 text-slate-700"}`}>
